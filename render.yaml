@@ -5,9 +5,8 @@ services:
     runtime: node
     plan: free
     region: frankfurt
-    buildCommand: npm ci && npm run build
+    buildCommand: npm ci && npm run build && npx prisma db push --skip-generate
     startCommand: node dist/main
-    preDeployCommand: npx prisma db push --skip-generate
     healthCheckPath: /api/health
     envVars:
       - key: NODE_ENV

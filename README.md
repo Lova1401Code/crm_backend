@@ -291,9 +291,8 @@ Comptes de démo : `admin@crm.com / admin123`, `commercial@crm.com / commercial1
 ## Déploiement (Render + Vercel)
 
 - **Render** : importer le dépôt, le `render.yaml` est détecté.
-  - Build : `npm ci && npm run build`
+  - Build : `npm ci && npm run build && npx prisma db push --skip-generate`
   - Start : `node dist/main`
-  - Pre-deploy : `npx prisma db push --skip-generate`
   - Health check : `/api/health`
   - Variables : `DATABASE_URL`, `JWT_SECRET`, `JWT_EXPIRES_IN=24h`, `CORS_ORIGIN=https://<ton-front-vercel>`.
 - **Vercel** (front) : `VITE_API_BASE_URL=https://<ton-backend-render>/api`.
