@@ -1,0 +1,22 @@
+# Déploiement Render — CRM Backend (NestJS + Prisma + Supabase)
+services:
+  - type: web
+    name: crm-backend
+    runtime: node
+    plan: free
+    region: frankfurt
+    buildCommand: npm ci && npm run build
+    startCommand: node dist/main
+    preDeployCommand: npx prisma db push --skip-generate
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: JWT_SECRET
+        sync: false
+      - key: JWT_EXPIRES_IN
+        value: 24h
+      - key: CORS_ORIGIN
+        sync: false
+      - key: DATABASE_URL
+        sync: false

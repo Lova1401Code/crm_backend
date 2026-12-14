@@ -11,12 +11,12 @@ export class NotificationsController {
 
   @Get()
   async list(@CurrentUser() user: RequestUser) {
-    const items = this.svc.getNotifications(user);
+    const items = await this.svc.getNotifications(user);
     return { items, total: items.length };
   }
 
   @Get('count')
   async count(@CurrentUser() user: RequestUser) {
-    return { count: this.svc.getCount(user) };
+    return { count: await this.svc.getCount(user) };
   }
 }

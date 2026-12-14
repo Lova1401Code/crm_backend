@@ -1,34 +1,47 @@
 import { Test } from '@nestjs/testing';
 import { DashboardService } from './dashboard.service';
-import { MockDatabaseService } from '../../infrastructure/mock/mock-database.service';
+import { PrismaService } from '../../infrastructure/prisma/prisma.service';
+import { createPrismaMock } from '../../common/testing/prisma-mock';
+
+const date = new Date();
 
 describe('DashboardService', () => {
   let service: DashboardService;
+  let prisma: ReturnType<typeof createPrismaMock>;
 
   beforeEach(async () => {
+    prisma = createPrismaMock();
     const module = await Test.createTestingModule({
-      providers: [DashboardService, MockDatabaseService],
+      providers: [DashboardService, { provide: PrismaService, useValue: prisma }],
     }).compile();
     service = module.get(DashboardService);
-    const db = module.get(MockDatabaseService);
-    await db.reset();
   });
 
   describe('getStats', () => {
-    it('returns counts for all entities', () => {
-      const stats = service.getStats();
-      expect(stats).toHaveProperty('customersCount');
-      expect(stats).toHaveProperty('leadsCount');
-      expect(stats).toHaveProperty('usersCount');
-      expect(stats).toHaveProperty('convertedLeadsCount');
-      expect(stats.customersCount).toBeGreaterThan(0);
-      expect(stats.leadsCount).toBeGreaterThan(0);
+    it('returns counts for all entities', async () => {
+      prisma.customer.count.mockResolvedValue(18);
+      prisma.user.count.mockResolvedValue(4);
+      prisma.lead.count.mockResolvedValueOnce(22).mockResolvedValueOnce(5);
+
+      const stats = await service.getStats();
+      expect(stats.customersCount).toBe(18);
+      expect(stats.leadsCount).toBe(22);
+      expect(stats.usersCount).toBe(4);
+      expect(stats.convertedLeadsCount).toBe(5);
     });
   });
 
   describe('getEvolution', () => {
-    it('returns 12 months of data', () => {
-      const evo = service.getEvolution();
+    beforeEach(() => {
+      prisma.lead.findMany.mockResolvedValue([
+        { createdAt: date, status: 'NEW', source: 'Site web' },
+        { createdAt: date, status: 'CONVERTED', source: 'Recommandation' },
+      ]);
+      prisma.customer.findMany.mockResolvedValue([{ createdAt: date }]);
+    });
+
+    it('returns 12 months of data', async () => {
+      const evo = await service.getEvolution();
       expect(evo.evolution).toHaveLength(12);
       evo.evolution.forEach((m) => {
         expect(m).toHaveProperty('month');
@@ -38,40 +51,36 @@ describe('DashboardService', () => {
       });
     });
 
-    it('returns leads by status', () => {
-      const evo = service.getEvolution();
+    it('returns leads grouped by status and source', async () => {
+      const evo = await service.getEvolution();
       expect(evo.leadsByStatus.length).toBeGreaterThan(0);
-      evo.leadsByStatus.forEach((s) => {
-        expect(s).toHaveProperty('status');
-        expect(s).toHaveProperty('count');
-      });
-    });
-
-    it('returns leads by source', () => {
-      const evo = service.getEvolution();
       expect(evo.leadsBySource.length).toBeGreaterThan(0);
     });
   });
 
   describe('getPipeline', () => {
-    it('returns pipeline stats', () => {
-      const pipe = service.getPipeline();
-      expect(pipe).toHaveProperty('wonRevenue');
+    beforeEach(() => {
+      prisma.deal.findMany.mockResolvedValue([
+        { stage: 'PROSPECT', amount: 5000 },
+        { stage: 'WON', amount: 10000 },
+        { stage: 'LOST', amount: 2000 },
+      ]);
+    });
+
+    it('returns pipeline stats with 6 stages', async () => {
+      const pipe = await service.getPipeline();
+      expect(pipe).toHaveProperty('wonRevenue', 10000);
       expect(pipe).toHaveProperty('forecast');
       expect(pipe).toHaveProperty('openDeals');
-      expect(pipe).toHaveProperty('dealsByStage');
       expect(pipe.dealsByStage).toHaveLength(6);
+      expect(pipe.dealsByStage.map((d) => d.stage)).toEqual([
+        'PROSPECT', 'QUALIFIED', 'PROPOSAL', 'NEGOTIATION', 'WON', 'LOST',
+      ]);
     });
 
-    it('calculates forecast from open deals', () => {
-      const pipe = service.getPipeline();
+    it('calculates a non-negative forecast', async () => {
+      const pipe = await service.getPipeline();
       expect(pipe.forecast).toBeGreaterThanOrEqual(0);
-    });
-
-    it('dealsByStage has all 6 stages', () => {
-      const pipe = service.getPipeline();
-      const stages = pipe.dealsByStage.map((d) => d.stage);
-      expect(stages).toEqual(['PROSPECT', 'QUALIFIED', 'PROPOSAL', 'NEGOTIATION', 'WON', 'LOST']);
     });
   });
 });

@@ -1,57 +1,89 @@
 import { Injectable } from '@nestjs/common';
-import { MockDatabaseService } from '../../infrastructure/mock/mock-database.service';
-import { NotFoundError, UnauthorizedError } from '../../common/domain/domain-error';
-import {
-  matchSearch, paginate, uid, nowIso,
-} from '../../common/utils/repo-utils';
-import { enforceOwnership, mergeFilters, forcedOwnerId } from '../../common/rbac/rbac';
+import { Prisma, RelatedEntityType } from '@prisma/client';
+import { PrismaService } from '../../infrastructure/prisma/prisma.service';
+import { NotFoundError } from '../../common/domain/domain-error';
+import { enforceOwnership, forcedOwnerId } from '../../common/rbac/rbac';
 import { CreateActivityDto } from './dto/activity.dto';
-import { ActivityRecord, RelatedEntityType } from '../../infrastructure/mock/seed';
 import { RequestUser } from '../../common/guards/jwt-auth.guard';
+import { serializeActivity } from '../../common/utils/serializers';
+import { pagination } from '../../common/utils/prisma-query';
 
 @Injectable()
 export class ActivitiesService {
-  constructor(private readonly db: MockDatabaseService) {}
+  constructor(private readonly prisma: PrismaService) {}
 
-  async findMany(user: RequestUser, opts: { page?: number; limit?: number; search?: string; filters?: Record<string, unknown> }) {
-    let items = [...this.db.activities].sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
-    items = matchSearch(items, opts.search || '', ['subject', 'description'] as (keyof ActivityRecord)[]);
-    const filters = mergeFilters(user, opts.filters);
-    items = items.filter((a) => !filters || Object.entries(filters).every(([k, v]) => v === undefined || v === null || v === '' || a[k as keyof ActivityRecord] === v));
-    const total = items.length;
-    return { items: paginate(items, opts.page || 1, opts.limit || 10).items, total };
+  async findMany(
+    user: RequestUser,
+    opts: {
+      page?: number;
+      limit?: number;
+      search?: string;
+      filters?: Record<string, unknown>;
+    },
+  ) {
+    const search = (opts.search || '').trim();
+    const where: Prisma.ActivityWhereInput = {};
+
+    if (search) {
+      where.OR = ['subject', 'description'].map((field) => ({
+        [field]: { contains: search, mode: 'insensitive' },
+      }));
+    }
+    const ownerFilter = opts.filters?.ownerId as string | undefined;
+    if (user.role === 'ADMIN') {
+      if (ownerFilter) where.ownerId = ownerFilter;
+    } else {
+      where.ownerId = user.id;
+    }
+    if (opts.filters?.relatedType) {
+      where.relatedType = opts.filters.relatedType as Prisma.ActivityWhereInput['relatedType'];
+    }
+    if (opts.filters?.relatedId) where.relatedId = String(opts.filters.relatedId);
+
+    const { skip, take } = pagination(opts.page, opts.limit);
+    const [items, total] = await this.prisma.$transaction([
+      this.prisma.activity.findMany({
+        where,
+        orderBy: { occurredAt: 'desc' },
+        skip,
+        take,
+      }),
+      this.prisma.activity.count({ where }),
+    ]);
+
+    return { items: items.map(serializeActivity), total };
   }
 
-  async create(user: RequestUser, dto: CreateActivityDto): Promise<ActivityRecord> {
-    this.assertRelatedExists(dto.relatedType, dto.relatedId);
-    const ts = nowIso();
-    const rec: ActivityRecord = {
-      id: uid('a'),
-      type: dto.type || 'EVENT',
-      subject: dto.subject,
-      description: dto.description || '',
-      relatedType: dto.relatedType,
-      relatedId: dto.relatedId,
-      ownerId: forcedOwnerId(user, dto.ownerId),
-      occurredAt: ts,
-      createdAt: ts,
-    };
-    this.db.activities.unshift(rec);
-    return rec;
+  async create(user: RequestUser, dto: CreateActivityDto) {
+    await this.assertRelatedExists(dto.relatedType, dto.relatedId);
+    const activity = await this.prisma.activity.create({
+      data: {
+        type: dto.type || 'EVENT',
+        subject: dto.subject,
+        description: dto.description || '',
+        relatedType: dto.relatedType,
+        relatedId: dto.relatedId,
+        ownerId: forcedOwnerId(user, dto.ownerId),
+        occurredAt: new Date(),
+      },
+    });
+    return serializeActivity(activity);
   }
 
   async remove(user: RequestUser, id: string): Promise<void> {
-    const idx = this.db.activities.findIndex((x) => x.id === id);
-    if (idx === -1) throw new NotFoundError('Activité introuvable');
-    enforceOwnership(user, this.db.activities[idx].ownerId);
-    this.db.activities.splice(idx, 1);
+    const activity = await this.prisma.activity.findUnique({ where: { id } });
+    if (!activity) throw new NotFoundError('Activité introuvable');
+    enforceOwnership(user, activity.ownerId);
+    await this.prisma.activity.delete({ where: { id } });
   }
 
-  private assertRelatedExists(type: RelatedEntityType, id: string): void {
+  private async assertRelatedExists(type: RelatedEntityType, id: string): Promise<void> {
     const exists =
-      type === 'CUSTOMER' ? this.db.customers.some((c) => c.id === id)
-      : type === 'LEAD' ? this.db.leads.some((l) => l.id === id)
-      : this.db.deals.some((d) => d.id === id);
+      type === 'CUSTOMER'
+        ? await this.prisma.customer.findUnique({ where: { id }, select: { id: true } })
+        : type === 'LEAD'
+          ? await this.prisma.lead.findUnique({ where: { id }, select: { id: true } })
+          : await this.prisma.deal.findUnique({ where: { id }, select: { id: true } });
     if (!exists) throw new NotFoundError(`Entité liée ${type} ${id} introuvable`);
   }
 }

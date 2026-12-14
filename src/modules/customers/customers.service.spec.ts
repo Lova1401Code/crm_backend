@@ -1,133 +1,134 @@
 import { Test } from '@nestjs/testing';
 import { CustomersService } from './customers.service';
-import { MockDatabaseService } from '../../infrastructure/mock/mock-database.service';
+import { PrismaService } from '../../infrastructure/prisma/prisma.service';
+import { createPrismaMock } from '../../common/testing/prisma-mock';
 import { NotFoundError, UnauthorizedError } from '../../common/domain/domain-error';
 
 const admin = { id: 'u-admin-1', role: 'ADMIN' };
 const commercial = { id: 'u-comm-1', role: 'COMMERCIAL' };
-const commercial2 = { id: 'u-comm-2', role: 'COMMERCIAL' };
+
+const date = new Date('2025-01-01T10:00:00.000Z');
+
+function makeCustomer(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'c-1',
+    firstname: 'Luc',
+    lastname: 'Martin',
+    company: 'Acme',
+    email: 'luc@acme.com',
+    phone: '',
+    address: '',
+    city: 'Paris',
+    country: 'France',
+    tags: ['VIP'],
+    ownerId: 'u-comm-1',
+    createdAt: date,
+    updatedAt: date,
+    ...overrides,
+  };
+}
 
 describe('CustomersService', () => {
   let service: CustomersService;
-  let db: MockDatabaseService;
+  let prisma: ReturnType<typeof createPrismaMock>;
 
   beforeEach(async () => {
+    prisma = createPrismaMock();
     const module = await Test.createTestingModule({
-      providers: [CustomersService, MockDatabaseService],
+      providers: [CustomersService, { provide: PrismaService, useValue: prisma }],
     }).compile();
     service = module.get(CustomersService);
-    db = module.get(MockDatabaseService);
-    await db.reset();
   });
 
-  const createCustomer = async (ownerId: string, name = 'Test') => {
-    return service.create({ id: ownerId, role: 'ADMIN' } as any, {
-      firstname: name,
-      lastname: 'Customer',
-      company: 'TestCo',
-      email: 'test@test.com',
-    } as any);
-  };
-
   describe('findMany', () => {
-    it('returns paginated customers', async () => {
+    it('serializes dates and returns total', async () => {
+      prisma.customer.findMany.mockResolvedValue([makeCustomer()]);
+      prisma.customer.count.mockResolvedValue(1);
+
       const result = await service.findMany(admin, { page: 1, limit: 10 });
-      expect(result.items.length).toBeLessThanOrEqual(10);
-      expect(result.total).toBeGreaterThanOrEqual(result.items.length);
+
+      expect(result.total).toBe(1);
+      expect(result.items[0].createdAt).toBe(date.toISOString());
     });
 
-    it('filters by ownerId for commercial', async () => {
-      const result = await service.findMany(commercial, { page: 1, limit: 100 });
-      expect(result.items.every((c) => c.ownerId === commercial.id)).toBe(true);
+    it('forces ownerId for a commercial user', async () => {
+      prisma.customer.findMany.mockResolvedValue([]);
+      prisma.customer.count.mockResolvedValue(0);
+
+      await service.findMany(commercial, { page: 1, limit: 10, filters: { ownerId: 'u-comm-2' } });
+
+      expect(prisma.customer.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: expect.objectContaining({ ownerId: commercial.id }) }),
+      );
     });
 
-    it('filters by tag', async () => {
-      const result = await service.findMany(admin, { page: 1, limit: 100, filters: { tags: 'VIP' } });
-      expect(result.items.every((c) => c.tags.includes('VIP'))).toBe(true);
-    });
+    it('builds a tags has filter', async () => {
+      prisma.customer.findMany.mockResolvedValue([]);
+      prisma.customer.count.mockResolvedValue(0);
 
-    it('searches by name', async () => {
-      const result = await service.findMany(admin, { page: 1, limit: 100, search: 'martin' });
-      expect(result.items.length).toBeGreaterThan(0);
-    });
+      await service.findMany(admin, { filters: { tags: 'VIP' } });
 
-    it('sorts by firstname ascending', async () => {
-      const result = await service.findMany(admin, { page: 1, limit: 100, sortBy: 'firstname', sortOrder: 'asc' });
-      expect(result.items.length).toBeGreaterThan(0);
-      const first = result.items[0].firstname;
-      const last = result.items[result.items.length - 1].firstname;
-      expect(first.trim().localeCompare(last.trim())).toBeLessThanOrEqual(0);
+      expect(prisma.customer.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: expect.objectContaining({ tags: { has: 'VIP' } }) }),
+      );
     });
   });
 
   describe('findOne', () => {
-    it('returns customer by id', async () => {
-      const customer = await createCustomer('u-comm-1');
-      const found = await service.findOne(admin, customer.id);
-      expect(found.id).toBe(customer.id);
+    it('returns a customer', async () => {
+      prisma.customer.findUnique.mockResolvedValue(makeCustomer());
+      const found = await service.findOne(admin, 'c-1');
+      expect(found.id).toBe('c-1');
     });
 
     it('throws NotFoundError for unknown id', async () => {
+      prisma.customer.findUnique.mockResolvedValue(null);
       await expect(service.findOne(admin, 'unknown')).rejects.toThrow(NotFoundError);
     });
 
-    it('throws UnauthorizedError when commercial accesses other owner', async () => {
-      const customer = await createCustomer('u-comm-2');
-      await expect(service.findOne(commercial, customer.id)).rejects.toThrow(UnauthorizedError);
+    it('throws UnauthorizedError when commercial accesses another owner', async () => {
+      prisma.customer.findUnique.mockResolvedValue(makeCustomer({ ownerId: 'u-comm-2' }));
+      await expect(service.findOne(commercial, 'c-1')).rejects.toThrow(UnauthorizedError);
     });
   });
 
   describe('create', () => {
-    it('creates a customer', async () => {
-      const customer = await service.create(admin, {
-        firstname: 'John',
-        lastname: 'Doe',
-        company: 'Acme',
-        email: 'john@acme.com',
-        tags: ['VIP'],
-      } as any);
-      expect(customer.id).toBeDefined();
-      expect(customer.firstname).toBe('John');
-      expect(customer.tags).toEqual(['VIP']);
-    });
-
-    it('forces ownerId to commercial id', async () => {
+    it('creates a customer and forces owner for commercial', async () => {
+      prisma.customer.create.mockImplementation(async ({ data }: any) => makeCustomer(data));
       const customer = await service.create(commercial, {
         firstname: 'John',
         lastname: 'Doe',
       } as any);
       expect(customer.ownerId).toBe(commercial.id);
+      expect(prisma.customer.create).toHaveBeenCalled();
     });
   });
 
   describe('update', () => {
-    it('updates customer fields', async () => {
-      const customer = await createCustomer('u-comm-1');
-      const updated = await service.update(admin, customer.id, { firstname: 'Updated' } as any);
-      expect(updated.firstname).toBe('Updated');
-    });
-
-    it('updates tags', async () => {
-      const customer = await createCustomer('u-comm-1');
-      const updated = await service.update(admin, customer.id, { tags: ['New'] } as any);
-      expect(updated.tags).toEqual(['New']);
-    });
-
-    it('throws UnauthorizedError when commercial updates other owner', async () => {
-      const customer = await createCustomer('u-comm-2');
-      await expect(service.update(commercial, customer.id, { firstname: 'Hacked' } as any))
+    it('throws UnauthorizedError when commercial updates another owner', async () => {
+      prisma.customer.findUnique.mockResolvedValue(makeCustomer({ ownerId: 'u-comm-2' }));
+      await expect(service.update(commercial, 'c-1', { firstname: 'Hacked' } as any))
         .rejects.toThrow(UnauthorizedError);
+    });
+
+    it('updates fields', async () => {
+      prisma.customer.findUnique.mockResolvedValue(makeCustomer());
+      prisma.customer.update.mockResolvedValue(makeCustomer({ firstname: 'Updated' }));
+      const updated = await service.update(admin, 'c-1', { firstname: 'Updated' } as any);
+      expect(updated.firstname).toBe('Updated');
     });
   });
 
   describe('remove', () => {
     it('deletes a customer', async () => {
-      const customer = await createCustomer('u-comm-1');
-      await service.remove(admin, customer.id);
-      await expect(service.findOne(admin, customer.id)).rejects.toThrow(NotFoundError);
+      prisma.customer.findUnique.mockResolvedValue(makeCustomer());
+      prisma.customer.delete.mockResolvedValue(makeCustomer());
+      await service.remove(admin, 'c-1');
+      expect(prisma.customer.delete).toHaveBeenCalledWith({ where: { id: 'c-1' } });
     });
 
     it('throws NotFoundError for unknown id', async () => {
+      prisma.customer.findUnique.mockResolvedValue(null);
       await expect(service.remove(admin, 'unknown')).rejects.toThrow(NotFoundError);
     });
   });

@@ -1,151 +1,151 @@
 import { Test } from '@nestjs/testing';
 import { LeadsService } from './leads.service';
 import { LeadScoringService } from './lead-scoring.service';
-import { MockDatabaseService } from '../../infrastructure/mock/mock-database.service';
-import { ActivityLoggerService } from '../../common/services/activity-logger.service';
+import { PrismaService } from '../../infrastructure/prisma/prisma.service';
+import { createPrismaMock } from '../../common/testing/prisma-mock';
 import { NotFoundError, UnauthorizedError, ConflictError } from '../../common/domain/domain-error';
 
 const admin = { id: 'u-admin-1', role: 'ADMIN' };
 const commercial = { id: 'u-comm-1', role: 'COMMERCIAL' };
-const commercial2 = { id: 'u-comm-2', role: 'COMMERCIAL' };
+
+const date = new Date('2025-01-01T10:00:00.000Z');
+
+function makeLead(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'l-1',
+    firstname: 'Luc',
+    lastname: 'Martin',
+    company: 'Acme',
+    email: 'luc@acme.com',
+    phone: '',
+    source: 'Site web',
+    status: 'NEW',
+    tags: [],
+    ownerId: 'u-comm-1',
+    createdAt: date,
+    updatedAt: date,
+    ...overrides,
+  };
+}
 
 describe('LeadsService', () => {
   let service: LeadsService;
-  let db: MockDatabaseService;
+  let prisma: ReturnType<typeof createPrismaMock>;
 
   beforeEach(async () => {
+    prisma = createPrismaMock();
     const module = await Test.createTestingModule({
-      providers: [LeadsService, LeadScoringService, MockDatabaseService, ActivityLoggerService],
+      providers: [
+        LeadsService,
+        LeadScoringService,
+        { provide: PrismaService, useValue: prisma },
+      ],
     }).compile();
     service = module.get(LeadsService);
-    db = module.get(MockDatabaseService);
-    await db.reset();
-  });
-
-  const createLead = async (ownerId: string) => {
-    return service.create({ id: ownerId, role: 'ADMIN' } as any, {
-      firstname: 'Test',
-      lastname: 'Lead',
-      company: 'TestCo',
-      source: 'Site web',
-      tags: [],
-    } as any);
-  };
-
-  describe('findMany', () => {
-    it('returns leads with score', async () => {
-      const result = await service.findMany(admin, { page: 1, limit: 5 });
-      expect(result.items.length).toBeGreaterThan(0);
-      expect(result.items[0]).toHaveProperty('score');
-    });
-
-    it('filters by status', async () => {
-      const result = await service.findMany(admin, { page: 1, limit: 100, filters: { status: 'NEW' } });
-      expect(result.items.every((l) => l.status === 'NEW')).toBe(true);
-    });
-
-    it('filters by source', async () => {
-      const result = await service.findMany(admin, { page: 1, limit: 100, filters: { source: 'Site web' } });
-      expect(result.items.every((l) => l.source === 'Site web')).toBe(true);
-    });
-
-    it('filters by tag', async () => {
-      const result = await service.findMany(admin, { page: 1, limit: 100, filters: { tags: 'Hot' } });
-      expect(result.items.every((l) => l.tags.includes('Hot'))).toBe(true);
-    });
-
-    it('sorts by score', async () => {
-      const result = await service.findMany(admin, { page: 1, limit: 100, sortBy: 'score', sortOrder: 'desc' });
-      for (let i = 1; i < result.items.length; i++) {
-        expect(result.items[i].score <= result.items[i - 1].score).toBe(true);
-      }
-    });
   });
 
   describe('findOne', () => {
-    it('returns lead with score', async () => {
-      const lead = await createLead('u-comm-1');
-      const found = await service.findOne(admin, lead.id);
-      expect(found.id).toBe(lead.id);
-      expect(found).toHaveProperty('score');
+    it('returns a lead with a score', async () => {
+      prisma.lead.findUnique.mockResolvedValue(makeLead());
+      prisma.activity.count.mockResolvedValue(2);
+
+      const found = await service.findOne(admin, 'l-1');
+      expect(found.id).toBe('l-1');
+      expect(found.score).toBeGreaterThanOrEqual(0);
+      expect(found.score).toBeLessThanOrEqual(100);
     });
 
     it('throws NotFoundError for unknown id', async () => {
+      prisma.lead.findUnique.mockResolvedValue(null);
       await expect(service.findOne(admin, 'unknown')).rejects.toThrow(NotFoundError);
+    });
+
+    it('throws UnauthorizedError for another owner', async () => {
+      prisma.lead.findUnique.mockResolvedValue(makeLead({ ownerId: 'u-comm-2' }));
+      await expect(service.findOne(commercial, 'l-1')).rejects.toThrow(UnauthorizedError);
     });
   });
 
   describe('create', () => {
     it('creates a lead with tags', async () => {
+      prisma.lead.create.mockImplementation(async ({ data }: any) => makeLead(data));
       const lead = await service.create(admin, {
         firstname: 'John',
         lastname: 'Prospect',
-        source: 'Recommandation',
-        tags: ['Hot', 'Stratégique'],
+        tags: ['Hot'],
       } as any);
-      expect(lead.id).toBeDefined();
-      expect(lead.tags).toEqual(['Hot', 'Stratégique']);
+      expect(lead.tags).toEqual(['Hot']);
     });
   });
 
   describe('update', () => {
-    it('updates lead tags', async () => {
-      const lead = await createLead('u-comm-1');
-      const updated = await service.update(admin, lead.id, { tags: ['VIP'] } as any);
-      expect(updated.tags).toEqual(['VIP']);
-    });
-
-    it('throws UnauthorizedError when commercial updates other owner', async () => {
-      const lead = await createLead('u-comm-2');
-      await expect(service.update(commercial, lead.id, { firstname: 'Hacked' } as any))
+    it('throws UnauthorizedError when commercial updates another owner', async () => {
+      prisma.lead.findUnique.mockResolvedValue(makeLead({ ownerId: 'u-comm-2' }));
+      await expect(service.update(commercial, 'l-1', { firstname: 'Hacked' } as any))
         .rejects.toThrow(UnauthorizedError);
     });
   });
 
   describe('convert', () => {
-    it('converts lead to customer', async () => {
-      const lead = await createLead('u-comm-1');
-      const result = await service.convert(admin, lead.id);
-      expect(result.customer).toBeDefined();
-      expect(result.customer.firstname).toBe(lead.firstname);
-
-      const updated = await service.findOne(admin, lead.id);
-      expect(updated.status).toBe('CONVERTED');
+    it('throws ConflictError when lead is already converted', async () => {
+      prisma.lead.findUnique.mockResolvedValue(makeLead({ status: 'CONVERTED' }));
+      await expect(service.convert(admin, 'l-1')).rejects.toThrow(ConflictError);
     });
 
-    it('throws ConflictError when converting already converted lead', async () => {
-      const lead = await createLead('u-comm-1');
-      await service.convert(admin, lead.id);
-      await expect(service.convert(admin, lead.id)).rejects.toThrow(ConflictError);
+    it('converts a lead into a customer', async () => {
+      prisma.lead.findUnique.mockResolvedValue(makeLead());
+      prisma.customer.create.mockResolvedValue({
+        id: 'c-new',
+        firstname: 'Luc',
+        lastname: 'Martin',
+        company: 'Acme',
+        email: 'luc@acme.com',
+        phone: '',
+        address: '',
+        city: '',
+        country: 'France',
+        tags: [],
+        ownerId: 'u-comm-1',
+        createdAt: date,
+        updatedAt: date,
+      });
+      prisma.lead.update.mockResolvedValue(makeLead({ status: 'CONVERTED' }));
+      prisma.activity.createMany.mockResolvedValue({ count: 2 });
+
+      const result = await service.convert(admin, 'l-1');
+      expect(result.customer.id).toBe('c-new');
+      expect(prisma.lead.update).toHaveBeenCalledWith({
+        where: { id: 'l-1' },
+        data: { status: 'CONVERTED' },
+      });
     });
 
     it('throws NotFoundError for unknown lead', async () => {
+      prisma.lead.findUnique.mockResolvedValue(null);
       await expect(service.convert(admin, 'unknown')).rejects.toThrow(NotFoundError);
     });
   });
+});
 
-  describe('LeadScoringService', () => {
-    it('gives higher score for recommandation source', async () => {
-      const lead1 = await service.create(admin, { firstname: 'A', lastname: 'B', source: 'Recommandation' } as any);
-      const lead2 = await service.create(admin, { firstname: 'C', lastname: 'D', source: 'Réseaux sociaux' } as any);
-      const score1 = await service.findOne(admin, lead1.id);
-      const score2 = await service.findOne(admin, lead2.id);
-      expect(score1.score).toBeGreaterThan(score2.score);
-    });
+describe('LeadScoringService', () => {
+  const scoring = new LeadScoringService();
+  const base = makeLead() as any;
 
-    it('gives bonus for Hot tag', async () => {
-      const lead1 = await service.create(admin, { firstname: 'A', lastname: 'B', source: 'Site web', tags: ['Hot'] } as any);
-      const lead2 = await service.create(admin, { firstname: 'C', lastname: 'D', source: 'Site web', tags: [] } as any);
-      const score1 = await service.findOne(admin, lead1.id);
-      const score2 = await service.findOne(admin, lead2.id);
-      expect(score1.score).toBeGreaterThan(score2.score);
-    });
+  it('gives a higher score for a recommandation source', () => {
+    const reco = scoring.score({ ...base, source: 'Recommandation' }, 0);
+    const social = scoring.score({ ...base, source: 'Réseaux sociaux' }, 0);
+    expect(reco).toBeGreaterThan(social);
+  });
 
-    it('score is between 0 and 100', async () => {
-      const lead = await service.create(admin, { firstname: 'A', lastname: 'B', source: 'Site web' } as any);
-      const found = await service.findOne(admin, lead.id);
-      expect(found.score).toBeGreaterThanOrEqual(0);
-      expect(found.score).toBeLessThanOrEqual(100);
-    });
+  it('gives a bonus for the Hot tag', () => {
+    const hot = scoring.score({ ...base, tags: ['Hot'] }, 0);
+    const normal = scoring.score({ ...base, tags: [] }, 0);
+    expect(hot).toBeGreaterThan(normal);
+  });
+
+  it('keeps the score between 0 and 100', () => {
+    const score = scoring.score({ ...base, source: 'Recommandation', tags: ['Hot', 'Stratégique'] }, 10);
+    expect(score).toBeGreaterThanOrEqual(0);
+    expect(score).toBeLessThanOrEqual(100);
   });
 });

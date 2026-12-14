@@ -1,6 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { MockDatabaseService } from '../../infrastructure/mock/mock-database.service';
-import { enforceOwnership } from '../../common/rbac/rbac';
+import { PrismaService } from '../../infrastructure/prisma/prisma.service';
 import { RequestUser } from '../../common/guards/jwt-auth.guard';
 
 export interface SearchResult {
@@ -13,78 +12,71 @@ export interface SearchResult {
 
 @Injectable()
 export class SearchService {
-  constructor(private readonly db: MockDatabaseService) {}
+  constructor(private readonly prisma: PrismaService) {}
 
-  search(user: RequestUser, query: string): SearchResult[] {
+  async search(user: RequestUser, query: string): Promise<SearchResult[]> {
     if (!query || query.trim().length < 2) return [];
-    const q = query.toLowerCase();
+    const q = query.trim();
+    const owner = user.role === 'ADMIN' ? {} : { ownerId: user.id };
 
-    const customers = this.db.customers
-      .filter((c) => {
-        if (user.role !== 'ADMIN' && c.ownerId !== user.id) return false;
-        return (
-          c.firstname.toLowerCase().includes(q) ||
-          c.lastname.toLowerCase().includes(q) ||
-          c.company.toLowerCase().includes(q) ||
-          c.email.toLowerCase().includes(q)
-        );
-      })
-      .slice(0, 5)
-      .map((c) => ({
+    const [customers, leads, deals, tasks] = await this.prisma.$transaction([
+      this.prisma.customer.findMany({
+        where: {
+          ...owner,
+          OR: ['firstname', 'lastname', 'company', 'email'].map((field) => ({
+            [field]: { contains: q, mode: 'insensitive' as const },
+          })),
+        },
+        take: 5,
+      }),
+      this.prisma.lead.findMany({
+        where: {
+          ...owner,
+          OR: ['firstname', 'lastname', 'company', 'email'].map((field) => ({
+            [field]: { contains: q, mode: 'insensitive' as const },
+          })),
+        },
+        take: 5,
+      }),
+      this.prisma.deal.findMany({
+        where: { ...owner, title: { contains: q, mode: 'insensitive' } },
+        take: 5,
+      }),
+      this.prisma.task.findMany({
+        where: { ...owner, title: { contains: q, mode: 'insensitive' } },
+        take: 5,
+      }),
+    ]);
+
+    return [
+      ...customers.map((c) => ({
         id: c.id,
         type: 'CUSTOMER' as const,
         label: `${c.firstname} ${c.lastname}`,
         subtitle: c.company || c.email || 'Client',
         url: `/customers/${c.id}`,
-      }));
-
-    const leads = this.db.leads
-      .filter((l) => {
-        if (user.role !== 'ADMIN' && l.ownerId !== user.id) return false;
-        return (
-          l.firstname.toLowerCase().includes(q) ||
-          l.lastname.toLowerCase().includes(q) ||
-          l.company.toLowerCase().includes(q) ||
-          l.email.toLowerCase().includes(q)
-        );
-      })
-      .slice(0, 5)
-      .map((l) => ({
+      })),
+      ...leads.map((l) => ({
         id: l.id,
         type: 'LEAD' as const,
         label: `${l.firstname} ${l.lastname}`,
         subtitle: l.company || l.source || 'Prospect',
         url: `/leads/${l.id}`,
-      }));
-
-    const deals = this.db.deals
-      .filter((d) => {
-        if (user.role !== 'ADMIN' && d.ownerId !== user.id) return false;
-        return d.title.toLowerCase().includes(q);
-      })
-      .slice(0, 5)
-      .map((d) => ({
+      })),
+      ...deals.map((d) => ({
         id: d.id,
         type: 'DEAL' as const,
         label: d.title,
         subtitle: `${d.amount} € • ${d.stage}`,
         url: `/deals`,
-      }));
-
-    const tasks = this.db.tasks
-      .filter((t) => {
-        if (user.role !== 'ADMIN' && t.ownerId !== user.id) return false;
-        return t.title.toLowerCase().includes(q);
-      })
-      .slice(0, 5)
-      .map((t) => ({
+      })),
+      ...tasks.map((t) => ({
         id: t.id,
         type: 'TASK' as const,
         label: t.title,
-        subtitle: t.dueDate || 'Tâche',
+        subtitle: t.dueDate.toISOString().slice(0, 10),
         url: `/tasks`,
-      }));
-
-    return [...customers, ...leads, ...deals, ...tasks];
+      })),
+    ];
   }
 }

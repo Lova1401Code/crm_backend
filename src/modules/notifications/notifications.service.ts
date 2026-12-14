@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
-import { MockDatabaseService } from '../../infrastructure/mock/mock-database.service';
-import { ownerFilter } from '../../common/rbac/rbac';
+import { PrismaService } from '../../infrastructure/prisma/prisma.service';
+import { ownerWhere } from '../../common/utils/prisma-query';
 import { RequestUser } from '../../common/guards/jwt-auth.guard';
 
 export interface NotificationItem {
@@ -14,24 +14,41 @@ export interface NotificationItem {
 }
 
 const DAY = 24 * 60 * 60 * 1000;
+const dayOnly = (d: Date) => d.toISOString().slice(0, 10);
 
 @Injectable()
 export class NotificationsService {
-  constructor(private readonly db: MockDatabaseService) {}
+  constructor(private readonly prisma: PrismaService) {}
 
-  getNotifications(user: RequestUser): NotificationItem[] {
-    const notifications: NotificationItem[] = [];
-    const owner = ownerFilter(user);
+  async getNotifications(user: RequestUser): Promise<NotificationItem[]> {
+    const owner = ownerWhere(user);
     const today = new Date().toISOString().slice(0, 10);
 
-    const tasks = owner
-      ? this.db.tasks.filter((t) => t.ownerId === owner.ownerId)
-      : this.db.tasks;
+    const [tasks, leads, deals, activities] = await this.prisma.$transaction([
+      this.prisma.task.findMany({
+        where: { ...owner, status: { not: 'DONE' } },
+        select: { id: true, title: true, dueDate: true },
+      }),
+      this.prisma.lead.findMany({
+        where: { ...owner, status: { not: 'CONVERTED' } },
+        select: { id: true, firstname: true, lastname: true, createdAt: true },
+      }),
+      this.prisma.deal.findMany({
+        where: { ...owner, stage: { notIn: ['WON', 'LOST'] }, expectedCloseDate: { not: null } },
+        select: { id: true, title: true, expectedCloseDate: true },
+      }),
+      this.prisma.activity.findMany({
+        where: { relatedType: 'LEAD' },
+        select: { relatedId: true, occurredAt: true },
+        orderBy: { occurredAt: 'desc' },
+      }),
+    ]);
+
+    const notifications: NotificationItem[] = [];
 
     for (const t of tasks) {
-      if (t.status === 'DONE') continue;
-      if (!t.dueDate) continue;
-      if (t.dueDate < today) {
+      const due = dayOnly(t.dueDate);
+      if (due < today) {
         notifications.push({
           id: `notif-task-overdue-${t.id}`,
           type: 'OVERDUE_TASK',
@@ -41,7 +58,7 @@ export class NotificationsService {
           url: '/tasks',
           severity: 'high',
         });
-      } else if (t.dueDate === today) {
+      } else if (due === today) {
         notifications.push({
           id: `notif-task-today-${t.id}`,
           type: 'DUE_TODAY_TASK',
@@ -54,17 +71,17 @@ export class NotificationsService {
       }
     }
 
-    const leads = owner
-      ? this.db.leads.filter((l) => l.ownerId === owner.ownerId)
-      : this.db.leads;
+    const lastActivityByLead = new Map<string, Date>();
+    for (const a of activities) {
+      if (!lastActivityByLead.has(a.relatedId)) {
+        lastActivityByLead.set(a.relatedId, a.occurredAt);
+      }
+    }
 
     for (const l of leads) {
-      if (l.status === 'CONVERTED') continue;
-      const activities = this.db.activities.filter(
-        (a) => a.relatedType === 'LEAD' && a.relatedId === l.id,
-      );
-      if (activities.length === 0) {
-        const ageDays = (Date.now() - new Date(l.createdAt).getTime()) / DAY;
+      const last = lastActivityByLead.get(l.id);
+      if (!last) {
+        const ageDays = (Date.now() - l.createdAt.getTime()) / DAY;
         if (ageDays > 7) {
           notifications.push({
             id: `notif-lead-inactive-${l.id}`,
@@ -77,8 +94,7 @@ export class NotificationsService {
           });
         }
       } else {
-        const lastActivity = activities[0];
-        const daysSince = (Date.now() - new Date(lastActivity.occurredAt).getTime()) / DAY;
+        const daysSince = (Date.now() - last.getTime()) / DAY;
         if (daysSince > 14) {
           notifications.push({
             id: `notif-lead-stale-${l.id}`,
@@ -93,14 +109,9 @@ export class NotificationsService {
       }
     }
 
-    const deals = owner
-      ? this.db.deals.filter((d) => d.ownerId === owner.ownerId)
-      : this.db.deals;
-
     for (const d of deals) {
-      if (d.stage === 'WON' || d.stage === 'LOST') continue;
       if (!d.expectedCloseDate) continue;
-      if (d.expectedCloseDate < today) {
+      if (dayOnly(d.expectedCloseDate) < today) {
         notifications.push({
           id: `notif-deal-stale-${d.id}`,
           type: 'STALE_DEAL',
@@ -119,7 +130,7 @@ export class NotificationsService {
     return notifications;
   }
 
-  getCount(user: RequestUser): number {
-    return this.getNotifications(user).length;
+  async getCount(user: RequestUser): Promise<number> {
+    return (await this.getNotifications(user)).length;
   }
 }

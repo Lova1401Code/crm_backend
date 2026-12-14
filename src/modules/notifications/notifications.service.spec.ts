@@ -1,29 +1,40 @@
 import { Test } from '@nestjs/testing';
 import { NotificationsService } from './notifications.service';
-import { MockDatabaseService } from '../../infrastructure/mock/mock-database.service';
+import { PrismaService } from '../../infrastructure/prisma/prisma.service';
+import { createPrismaMock } from '../../common/testing/prisma-mock';
 
 const admin = { id: 'u-admin-1', role: 'ADMIN' };
 const commercial = { id: 'u-comm-1', role: 'COMMERCIAL' };
 
+const DAY = 24 * 60 * 60 * 1000;
+
 describe('NotificationsService', () => {
   let service: NotificationsService;
+  let prisma: ReturnType<typeof createPrismaMock>;
 
   beforeEach(async () => {
+    prisma = createPrismaMock();
+    prisma.task.findMany.mockResolvedValue([
+      { id: 't-overdue', title: 'En retard', dueDate: new Date(Date.now() - 2 * DAY) },
+      { id: 't-today', title: "Aujourd'hui", dueDate: new Date() },
+    ]);
+    prisma.lead.findMany.mockResolvedValue([
+      { id: 'l-1', firstname: 'Luc', lastname: 'Martin', createdAt: new Date(Date.now() - 10 * DAY) },
+    ]);
+    prisma.deal.findMany.mockResolvedValue([
+      { id: 'd-1', title: 'Affaire', expectedCloseDate: new Date(Date.now() - 2 * DAY) },
+    ]);
+    prisma.activity.findMany.mockResolvedValue([]);
+
     const module = await Test.createTestingModule({
-      providers: [NotificationsService, MockDatabaseService],
+      providers: [NotificationsService, { provide: PrismaService, useValue: prisma }],
     }).compile();
     service = module.get(NotificationsService);
-    const db = module.get(MockDatabaseService);
-    await db.reset();
   });
 
-  it('returns an array of notifications', () => {
-    const notifications = service.getNotifications(admin);
+  it('returns an array with required fields', async () => {
+    const notifications = await service.getNotifications(admin);
     expect(Array.isArray(notifications)).toBe(true);
-  });
-
-  it('each notification has required fields', () => {
-    const notifications = service.getNotifications(admin);
     notifications.forEach((n) => {
       expect(n).toHaveProperty('id');
       expect(n).toHaveProperty('type');
@@ -35,36 +46,37 @@ describe('NotificationsService', () => {
     });
   });
 
-  it('detects overdue or due today tasks', () => {
-    const notifications = service.getNotifications(admin);
-    const taskNotifs = notifications.filter((n) => n.type === 'OVERDUE_TASK' || n.type === 'DUE_TODAY_TASK');
-    expect(taskNotifs.length).toBeGreaterThan(0);
+  it('detects overdue and due-today tasks', async () => {
+    const notifications = await service.getNotifications(admin);
+    const taskNotifs = notifications.filter(
+      (n) => n.type === 'OVERDUE_TASK' || n.type === 'DUE_TODAY_TASK',
+    );
+    expect(taskNotifs.length).toBeGreaterThanOrEqual(2);
   });
 
-  it('detects inactive or stale leads', () => {
-    const notifications = service.getNotifications(admin);
-    const inactive = notifications.filter((n) => n.type === 'INACTIVE_LEAD');
-    expect(inactive.length).toBeGreaterThan(0);
+  it('detects inactive leads and stale deals', async () => {
+    const notifications = await service.getNotifications(admin);
+    expect(notifications.some((n) => n.type === 'INACTIVE_LEAD')).toBe(true);
+    expect(notifications.some((n) => n.type === 'STALE_DEAL')).toBe(true);
   });
 
-  it('sorts by severity (high first)', () => {
-    const notifications = service.getNotifications(admin);
-    const severityOrder = { high: 0, medium: 1, low: 2 };
+  it('sorts by severity (high first)', async () => {
+    const notifications = await service.getNotifications(admin);
+    const order: Record<string, number> = { high: 0, medium: 1, low: 2 };
     for (let i = 1; i < notifications.length; i++) {
-      expect(severityOrder[notifications[i].severity])
-        .toBeGreaterThanOrEqual(severityOrder[notifications[i - 1].severity]);
+      expect(order[notifications[i].severity]).toBeGreaterThanOrEqual(order[notifications[i - 1].severity]);
     }
   });
 
-  it('count matches notifications length', () => {
-    const count = service.getCount(admin);
-    const notifications = service.getNotifications(admin);
-    expect(count).toBe(notifications.length);
+  it('count matches notifications length', async () => {
+    const notifications = await service.getNotifications(admin);
+    expect(await service.getCount(admin)).toBe(notifications.length);
   });
 
-  it('restricts to own data for commercial', () => {
-    const adminNotifs = service.getNotifications(admin);
-    const commNotifs = service.getNotifications(commercial);
-    expect(commNotifs.length).toBeLessThanOrEqual(adminNotifs.length);
+  it('restricts to own data for a commercial', async () => {
+    await service.getNotifications(commercial);
+    expect(prisma.task.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ ownerId: commercial.id }) }),
+    );
   });
 });

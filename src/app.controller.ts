@@ -1,18 +1,18 @@
-import { Controller, Get, Post } from '@nestjs/common';
-import { MockDatabaseService } from './infrastructure/mock/mock-database.service';
+import { Controller, Get } from '@nestjs/common';
+import { PrismaService } from './infrastructure/prisma/prisma.service';
 
 @Controller()
 export class AppController {
-  constructor(private readonly db: MockDatabaseService) {}
+  constructor(private readonly prisma: PrismaService) {}
 
   @Get('health')
-  health() {
-    return { status: 'ok', uptime: process.uptime() };
-  }
-
-  @Post('reset')
-  async reset() {
-    await this.db.reset();
-    return { ok: true };
+  async health() {
+    let db = 'ok';
+    try {
+      await this.prisma.$queryRawUnsafe('SELECT 1');
+    } catch {
+      db = 'unavailable';
+    }
+    return { status: 'ok', db, uptime: process.uptime() };
   }
 }

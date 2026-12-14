@@ -260,6 +260,44 @@ npx jest --coverage
 - `modules/notifications` — notifications + severity
 - `common/guards/jwt-auth.guard` — token validation
 
+## Base de données (Prisma + Supabase)
+
+Le backend utilise Prisma et PostgreSQL (Supabase). Plus de base mock.
+
+1. Créer un projet Supabase, puis copier l'URL **Session pooler** (port 5432, IPv4).
+2. Renseigner `.env` :
+
+```env
+PORT=4000
+DATABASE_URL="postgresql://postgres.<PROJECT_REF>:<PASSWORD>@aws-1-eu-west-1.pooler.supabase.com:5432/postgres?sslmode=require"
+JWT_SECRET=change-me-please
+JWT_EXPIRES_IN=24h
+CORS_ORIGIN=http://localhost:5173
+```
+
+3. Appliquer le schéma et les données de démo :
+
+```bash
+npm run prisma:generate
+npx prisma db push
+npm run prisma:seed   # manuel, destructif (réinitialise les données)
+```
+
+`prisma db push` synchronise directement le schéma avec Supabase (pas d'historique de migrations).
+Ne pas lancer `npm run prisma:seed` en production : le seed efface puis réinsère les données.
+
+Comptes de démo : `admin@crm.com / admin123`, `commercial@crm.com / commercial123`.
+
+## Déploiement (Render + Vercel)
+
+- **Render** : importer le dépôt, le `render.yaml` est détecté.
+  - Build : `npm ci && npm run build`
+  - Start : `node dist/main`
+  - Pre-deploy : `npx prisma db push --skip-generate`
+  - Health check : `/api/health`
+  - Variables : `DATABASE_URL`, `JWT_SECRET`, `JWT_EXPIRES_IN=24h`, `CORS_ORIGIN=https://<ton-front-vercel>`.
+- **Vercel** (front) : `VITE_API_BASE_URL=https://<ton-backend-render>/api`.
+
 ## Licence
 
 MIT

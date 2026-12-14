@@ -120,7 +120,7 @@ model Deal {
   customerId       String
   amount           Float     @default(0)
   stage            DealStage @default(PROSPECT)
-  expectedCloseDate DateTime
+  expectedCloseDate DateTime?
   notes            String    @default("")
   ownerId          String?
   createdAt        DateTime  @default(now())

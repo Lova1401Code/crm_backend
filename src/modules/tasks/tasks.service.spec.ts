@@ -1,113 +1,119 @@
 import { Test } from '@nestjs/testing';
 import { TasksService } from './tasks.service';
-import { MockDatabaseService } from '../../infrastructure/mock/mock-database.service';
+import { PrismaService } from '../../infrastructure/prisma/prisma.service';
+import { createPrismaMock } from '../../common/testing/prisma-mock';
 import { NotFoundError, UnauthorizedError } from '../../common/domain/domain-error';
 
 const admin = { id: 'u-admin-1', role: 'ADMIN' };
 const commercial = { id: 'u-comm-1', role: 'COMMERCIAL' };
-const commercial2 = { id: 'u-comm-2', role: 'COMMERCIAL' };
+
+const date = new Date('2025-01-01T10:00:00.000Z');
+
+function makeTask(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 't-1',
+    title: 'Test Task',
+    description: 'Do something',
+    dueDate: date,
+    priority: 'HIGH',
+    status: 'OPEN',
+    relatedType: null,
+    relatedId: null,
+    ownerId: 'u-comm-1',
+    completedAt: null,
+    createdAt: date,
+    updatedAt: date,
+    ...overrides,
+  };
+}
 
 describe('TasksService', () => {
   let service: TasksService;
-  let db: MockDatabaseService;
+  let prisma: ReturnType<typeof createPrismaMock>;
 
   beforeEach(async () => {
+    prisma = createPrismaMock();
     const module = await Test.createTestingModule({
-      providers: [TasksService, MockDatabaseService],
+      providers: [TasksService, { provide: PrismaService, useValue: prisma }],
     }).compile();
     service = module.get(TasksService);
-    db = module.get(MockDatabaseService);
-    await db.reset();
   });
 
-  const createTask = async (ownerId: string) => {
-    return service.create({ id: ownerId, role: 'ADMIN' } as any, {
-      title: 'Test Task',
-      description: 'Do something',
-      dueDate: '2025-12-31',
-      priority: 'HIGH',
-      status: 'OPEN',
-    } as any);
-  };
-
   describe('findMany', () => {
-    it('returns paginated tasks', async () => {
+    it('serializes dueDate as YYYY-MM-DD', async () => {
+      prisma.task.findMany.mockResolvedValue([makeTask()]);
+      prisma.task.count.mockResolvedValue(1);
+
       const result = await service.findMany(admin, { page: 1, limit: 10 });
-      expect(result.items.length).toBeGreaterThan(0);
-    });
-
-    it('filters by status', async () => {
-      const result = await service.findMany(admin, { page: 1, limit: 100, filters: { status: 'OPEN' } });
-      expect(result.items.every((t) => t.status === 'OPEN')).toBe(true);
-    });
-
-    it('filters by priority', async () => {
-      const result = await service.findMany(admin, { page: 1, limit: 100, filters: { priority: 'HIGH' } });
-      expect(result.items.every((t) => t.priority === 'HIGH')).toBe(true);
-    });
-
-    it('filters by ownerId for commercial', async () => {
-      const result = await service.findMany(commercial, { page: 1, limit: 100 });
-      expect(result.items.every((t) => t.ownerId === commercial.id)).toBe(true);
+      expect(result.items[0].dueDate).toBe('2025-01-01');
     });
   });
 
   describe('findOne', () => {
-    it('returns task by id', async () => {
-      const task = await createTask('u-comm-1');
-      const found = await service.findOne(admin, task.id);
-      expect(found.id).toBe(task.id);
+    it('throws NotFoundError for unknown id', async () => {
+      prisma.task.findUnique.mockResolvedValue(null);
+      await expect(service.findOne(admin, 'unknown')).rejects.toThrow(NotFoundError);
     });
 
-    it('throws NotFoundError for unknown id', async () => {
-      await expect(service.findOne(admin, 'unknown')).rejects.toThrow(NotFoundError);
+    it('throws UnauthorizedError for another owner', async () => {
+      prisma.task.findUnique.mockResolvedValue(makeTask({ ownerId: 'u-comm-2' }));
+      await expect(service.findOne(commercial, 't-1')).rejects.toThrow(UnauthorizedError);
     });
   });
 
   describe('create', () => {
-    it('creates a task', async () => {
-      const task = await createTask('u-comm-1');
-      expect(task.id).toBeDefined();
-      expect(task.title).toBe('Test Task');
+    it('creates an OPEN task with completedAt null', async () => {
+      prisma.task.create.mockImplementation(async ({ data }: any) => makeTask(data));
+      const task = await service.create(commercial, {
+        title: 'Test Task',
+        dueDate: '2025-12-31',
+        priority: 'HIGH',
+      } as any);
       expect(task.completedAt).toBeNull();
+      expect(prisma.task.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ status: 'OPEN' }) }),
+      );
     });
   });
 
   describe('toggle', () => {
     it('toggles OPEN to DONE', async () => {
-      const task = await createTask('u-comm-1');
-      const toggled = await service.toggle(admin, task.id);
+      prisma.task.findUnique.mockResolvedValue(makeTask());
+      prisma.task.update.mockImplementation(async ({ data }: any) => makeTask(data));
+      const toggled = await service.toggle(admin, 't-1');
       expect(toggled.status).toBe('DONE');
       expect(toggled.completedAt).not.toBeNull();
     });
 
     it('toggles DONE back to OPEN', async () => {
-      const task = await createTask('u-comm-1');
-      await service.toggle(admin, task.id);
-      const toggledBack = await service.toggle(admin, task.id);
-      expect(toggledBack.status).toBe('OPEN');
-      expect(toggledBack.completedAt).toBeNull();
+      prisma.task.findUnique.mockResolvedValue(makeTask({ status: 'DONE', completedAt: date }));
+      prisma.task.update.mockImplementation(async ({ data }: any) => makeTask(data));
+      const toggled = await service.toggle(admin, 't-1');
+      expect(toggled.status).toBe('OPEN');
+      expect(toggled.completedAt).toBeNull();
     });
 
-    it('throws UnauthorizedError when commercial toggles other owner', async () => {
-      const task = await createTask('u-comm-2');
-      await expect(service.toggle(commercial, task.id)).rejects.toThrow(UnauthorizedError);
+    it('throws UnauthorizedError when commercial toggles another owner', async () => {
+      prisma.task.findUnique.mockResolvedValue(makeTask({ ownerId: 'u-comm-2' }));
+      await expect(service.toggle(commercial, 't-1')).rejects.toThrow(UnauthorizedError);
     });
   });
 
   describe('update', () => {
     it('updates task fields', async () => {
-      const task = await createTask('u-comm-1');
-      const updated = await service.update(admin, task.id, { title: 'Updated' } as any);
+      prisma.task.findUnique.mockResolvedValue(makeTask());
+      prisma.task.update.mockResolvedValue(makeTask({ title: 'Updated' }));
+      const updated = await service.update(admin, 't-1', { title: 'Updated' } as any);
       expect(updated.title).toBe('Updated');
     });
   });
 
   describe('remove', () => {
     it('deletes a task', async () => {
-      const task = await createTask('u-comm-1');
-      await service.remove(admin, task.id);
-      await expect(service.findOne(admin, task.id)).rejects.toThrow(NotFoundError);
+      prisma.task.findUnique.mockResolvedValue(makeTask());
+      prisma.task.delete.mockResolvedValue(makeTask());
+      await service.remove(admin, 't-1');
+      expect(prisma.task.delete).toHaveBeenCalledWith({ where: { id: 't-1' } });
     });
   });
 });

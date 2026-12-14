@@ -1,64 +1,81 @@
 import { Injectable } from '@nestjs/common';
-import { MockDatabaseService } from '../../infrastructure/mock/mock-database.service';
+import { Prisma } from '@prisma/client';
+import { PrismaService } from '../../infrastructure/prisma/prisma.service';
 import { NotFoundError, UnauthorizedError } from '../../common/domain/domain-error';
-import {
-  matchSearch, paginate, uid, nowIso, sortByCreatedAtDesc,
-} from '../../common/utils/repo-utils';
 import { CreateNoteDto, UpdateNoteDto } from './dto/note.dto';
-import { NoteRecord } from '../../infrastructure/mock/seed';
 import { RequestUser } from '../../common/guards/jwt-auth.guard';
+import { serializeNote } from '../../common/utils/serializers';
+import { pagination } from '../../common/utils/prisma-query';
 
 @Injectable()
 export class NotesService {
-  constructor(private readonly db: MockDatabaseService) {}
+  constructor(private readonly prisma: PrismaService) {}
 
-  async findMany(opts: { page?: number; limit?: number; search?: string; filters?: Record<string, unknown> }) {
-    let items = sortByCreatedAtDesc(this.db.notes);
-    items = matchSearch(items, opts.search || '', ['content'] as (keyof NoteRecord)[]);
-    const filters = opts.filters;
-    items = items.filter((n) => !filters || Object.entries(filters).every(([k, v]) => v === undefined || v === null || v === '' || n[k as keyof NoteRecord] === v));
-    const total = items.length;
-    return { items: paginate(items, opts.page || 1, opts.limit || 10).items, total };
-  }
+  async findMany(opts: {
+    page?: number;
+    limit?: number;
+    search?: string;
+    filters?: Record<string, unknown>;
+  }) {
+    const search = (opts.search || '').trim();
+    const where: Prisma.NoteWhereInput = {};
 
-  async create(user: RequestUser, dto: CreateNoteDto): Promise<NoteRecord> {
-    const ts = nowIso();
-    const rec: NoteRecord = {
-      id: uid('n'),
-      content: dto.content,
-      relatedType: dto.relatedType,
-      relatedId: dto.relatedId,
-      authorId: user.id,
-      createdAt: ts,
-      updatedAt: ts,
-    };
-    this.db.notes.push(rec);
-    return rec;
-  }
-
-  async update(user: RequestUser, id: string, dto: UpdateNoteDto): Promise<NoteRecord> {
-    const idx = this.db.notes.findIndex((x) => x.id === id);
-    if (idx === -1) throw new NotFoundError('Note introuvable');
-    const n = this.db.notes[idx];
-    if (user.role !== 'ADMIN' && n.authorId !== user.id) {
-      throw new UnauthorizedError('Accès refusé : vous n\'êtes pas l\'auteur', true);
+    if (search) {
+      where.content = { contains: search, mode: 'insensitive' };
     }
-    const updated: NoteRecord = {
-      ...n,
-      ...(dto.content !== undefined && { content: dto.content }),
-      updatedAt: nowIso(),
-    };
-    this.db.notes[idx] = updated;
-    return updated;
+    if (opts.filters?.relatedType) {
+      where.relatedType = opts.filters.relatedType as Prisma.NoteWhereInput['relatedType'];
+    }
+    if (opts.filters?.relatedId) where.relatedId = String(opts.filters.relatedId);
+    if (opts.filters?.authorId) where.authorId = String(opts.filters.authorId);
+
+    const { skip, take } = pagination(opts.page, opts.limit);
+    const [items, total] = await this.prisma.$transaction([
+      this.prisma.note.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take,
+      }),
+      this.prisma.note.count({ where }),
+    ]);
+
+    return { items: items.map(serializeNote), total };
+  }
+
+  async create(user: RequestUser, dto: CreateNoteDto) {
+    const note = await this.prisma.note.create({
+      data: {
+        content: dto.content,
+        relatedType: dto.relatedType,
+        relatedId: dto.relatedId,
+        authorId: user.id,
+      },
+    });
+    return serializeNote(note);
+  }
+
+  async update(user: RequestUser, id: string, dto: UpdateNoteDto) {
+    const note = await this.prisma.note.findUnique({ where: { id } });
+    if (!note) throw new NotFoundError('Note introuvable');
+    if (user.role !== 'ADMIN' && note.authorId !== user.id) {
+      throw new UnauthorizedError("Accès refusé : vous n'êtes pas l'auteur", true);
+    }
+    const updated = await this.prisma.note.update({
+      where: { id },
+      data: {
+        ...(dto.content !== undefined && { content: dto.content }),
+      },
+    });
+    return serializeNote(updated);
   }
 
   async remove(user: RequestUser, id: string): Promise<void> {
-    const idx = this.db.notes.findIndex((x) => x.id === id);
-    if (idx === -1) throw new NotFoundError('Note introuvable');
-    const n = this.db.notes[idx];
-    if (user.role !== 'ADMIN' && n.authorId !== user.id) {
-      throw new UnauthorizedError('Accès refusé : vous n\'êtes pas l\'auteur', true);
+    const note = await this.prisma.note.findUnique({ where: { id } });
+    if (!note) throw new NotFoundError('Note introuvable');
+    if (user.role !== 'ADMIN' && note.authorId !== user.id) {
+      throw new UnauthorizedError("Accès refusé : vous n'êtes pas l'auteur", true);
     }
-    this.db.notes.splice(idx, 1);
+    await this.prisma.note.delete({ where: { id } });
   }
 }

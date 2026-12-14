@@ -1,122 +1,22 @@
+import 'dotenv/config';
 import * as bcrypt from 'bcryptjs';
+import {
+  ActivityType,
+  DealStage,
+  LeadStatus,
+  Prisma,
+  PrismaClient,
+  RelatedEntityType,
+  TaskPriority,
+  UserStatus,
+} from '@prisma/client';
 
-export type Role = 'ADMIN' | 'COMMERCIAL';
-export type UserStatus = 'ACTIVE' | 'DISABLED';
-export type LeadStatus = 'NEW' | 'CONTACTED' | 'INTERESTED' | 'NEGOTIATING' | 'CONVERTED';
-export type DealStage = 'PROSPECT' | 'QUALIFIED' | 'PROPOSAL' | 'NEGOTIATION' | 'WON' | 'LOST';
-export type ActivityType = 'CALL' | 'EMAIL' | 'MEETING' | 'EVENT';
-export type RelatedEntityType = 'CUSTOMER' | 'LEAD' | 'DEAL';
-export type TaskPriority = 'LOW' | 'MEDIUM' | 'HIGH';
-export type TaskStatus = 'OPEN' | 'DONE';
-
-export interface UserRecord {
-  id: string;
-  firstname: string;
-  lastname: string;
-  email: string;
-  phone: string;
-  role: Role;
-  status: UserStatus;
-  password: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface CustomerRecord {
-  id: string;
-  firstname: string;
-  lastname: string;
-  company: string;
-  email: string;
-  phone: string;
-  address: string;
-  city: string;
-  country: string;
-  tags: string[];
-  ownerId: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface LeadRecord {
-  id: string;
-  firstname: string;
-  lastname: string;
-  company: string;
-  email: string;
-  phone: string;
-  source: string;
-  status: LeadStatus;
-  tags: string[];
-  ownerId: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface DealRecord {
-  id: string;
-  title: string;
-  customerId: string;
-  amount: number;
-  stage: DealStage;
-  expectedCloseDate: string;
-  notes: string;
-  ownerId: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface ActivityRecord {
-  id: string;
-  type: ActivityType;
-  subject: string;
-  description: string;
-  relatedType: RelatedEntityType;
-  relatedId: string;
-  ownerId: string | null;
-  occurredAt: string;
-  createdAt: string;
-}
-
-export interface TaskRecord {
-  id: string;
-  title: string;
-  description: string;
-  dueDate: string;
-  priority: TaskPriority;
-  status: TaskStatus;
-  relatedType: RelatedEntityType | null;
-  relatedId: string | null;
-  ownerId: string | null;
-  completedAt: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface NoteRecord {
-  id: string;
-  content: string;
-  relatedType: RelatedEntityType;
-  relatedId: string;
-  authorId: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface SeedData {
-  users: UserRecord[];
-  customers: CustomerRecord[];
-  leads: LeadRecord[];
-  deals: DealRecord[];
-  activities: ActivityRecord[];
-  tasks: TaskRecord[];
-  notes: NoteRecord[];
-}
+const prisma = new PrismaClient();
 
 const DAY = 24 * 60 * 60 * 1000;
-const now = () => new Date().toISOString();
+const now = () => new Date();
 const iso = (daysAgo: number, jitter = 0) =>
-  new Date(Date.now() - daysAgo * DAY - jitter * 3600 * 1000).toISOString();
+  new Date(Date.now() - daysAgo * DAY - jitter * 3600 * 1000);
 
 const firstNames = [
   'Luc', 'Marie', 'Paul', ' Sophie', 'Hugo', 'Emma', 'Louis', 'Chloé',
@@ -171,42 +71,42 @@ const noteContents = [
   'Demande un devis détaillé pour comparaison concurrents.',
   'Rencontre prévue lors du prochain salon professionnel.',
   'Budget limité ce trimestre, recontacter au T3.',
-  'Excellent relationnel, opportunité d\'upsell sur les modules avancés.',
+  "Excellent relationnel, opportunité d'upsell sur les modules avancés.",
 ];
 
 const pick = <T>(arr: T[], i: number): T => arr[i % arr.length];
 
-export async function buildSeed(): Promise<SeedData> {
+async function main() {
   const hash = (p: string) => bcrypt.hashSync(p, 10);
 
-  const users: UserRecord[] = [
+  const users: Prisma.UserCreateManyInput[] = [
     {
       id: 'u-admin-1', firstname: 'Alice', lastname: 'Admin',
       email: 'admin@crm.com', phone: '+33 6 11 22 33 44',
-      role: 'ADMIN', status: 'ACTIVE', password: hash('admin123'),
+      role: 'ADMIN', status: UserStatus.ACTIVE, password: hash('admin123'),
       createdAt: iso(120, 2), updatedAt: iso(120, 2),
     },
     {
       id: 'u-comm-1', firstname: 'Bruno', lastname: 'Commercial',
       email: 'commercial@crm.com', phone: '+33 6 22 33 44 55',
-      role: 'COMMERCIAL', status: 'ACTIVE', password: hash('commercial123'),
+      role: 'COMMERCIAL', status: UserStatus.ACTIVE, password: hash('commercial123'),
       createdAt: iso(100, 1), updatedAt: iso(100, 1),
     },
     {
       id: 'u-comm-2', firstname: 'Claire', lastname: 'Vente',
       email: 'claire@crm.com', phone: '+33 6 33 44 55 66',
-      role: 'COMMERCIAL', status: 'ACTIVE', password: hash('claire123'),
+      role: 'COMMERCIAL', status: UserStatus.ACTIVE, password: hash('claire123'),
       createdAt: iso(90, 3), updatedAt: iso(90, 3),
     },
     {
       id: 'u-comm-3', firstname: 'David', lastname: 'Prospect',
       email: 'david@crm.com', phone: '+33 6 44 55 66 77',
-      role: 'COMMERCIAL', status: 'DISABLED', password: hash('david123'),
+      role: 'COMMERCIAL', status: UserStatus.DISABLED, password: hash('david123'),
       createdAt: iso(60, 0), updatedAt: iso(60, 0),
     },
   ];
 
-  const customers: CustomerRecord[] = [];
+  const customers: Prisma.CustomerCreateManyInput[] = [];
   for (let i = 0; i < 18; i++) {
     const fn = pick(firstNames, i);
     const ln = pick(lastNames, i + 3);
@@ -229,7 +129,7 @@ export async function buildSeed(): Promise<SeedData> {
     });
   }
 
-  const leads: LeadRecord[] = [];
+  const leads: Prisma.LeadCreateManyInput[] = [];
   for (let i = 0; i < 22; i++) {
     const fn = pick(firstNames, i + 5);
     const ln = pick(lastNames, i + 7);
@@ -250,29 +150,29 @@ export async function buildSeed(): Promise<SeedData> {
     });
   }
 
-  const deals: DealRecord[] = [];
+  const deals: Prisma.DealCreateManyInput[] = [];
   for (let i = 0; i < 15; i++) {
     const customer = customers[i % 18];
     deals.push({
       id: `d-${i + 1}`,
       title: `Contrat ${customer.company}`,
-      customerId: customer.id,
+      customerId: customer.id!,
       amount: ((i % 5) + 1) * 2500 + 1000,
       stage: pick(dealStages, i),
-      expectedCloseDate: iso(i * 5, 8).slice(0, 10),
+      expectedCloseDate: iso(i * 5, 8),
       notes: '',
-      ownerId: customer.ownerId,
+      ownerId: customer.ownerId as string,
       createdAt: iso(i * 11, 3),
       updatedAt: iso(i * 11, 3),
     });
   }
 
-  const activities: ActivityRecord[] = [];
-  let actIdx = 0;
+  const activities: Prisma.ActivityCreateManyInput[] = [];
   const types: ActivityType[] = ['CALL', 'EMAIL', 'MEETING'];
   const subjectPool: Record<ActivityType, string[]> = {
     CALL: callSubjects, EMAIL: emailSubjects, MEETING: meetingSubjects, EVENT: [],
   };
+  let actIdx = 0;
   const attach = (
     relatedType: RelatedEntityType,
     relatedId: string,
@@ -295,28 +195,27 @@ export async function buildSeed(): Promise<SeedData> {
   };
 
   for (let i = 0; i < 8; i++) {
-    attach('CUSTOMER', `c-${i + 1}`, customers[i].ownerId, i * 3 + 1);
-    if (i % 2 === 0) attach('CUSTOMER', `c-${i + 1}`, customers[i].ownerId, i * 3);
+    attach(RelatedEntityType.CUSTOMER, `c-${i + 1}`, customers[i].ownerId as string, i * 3 + 1);
+    if (i % 2 === 0) attach(RelatedEntityType.CUSTOMER, `c-${i + 1}`, customers[i].ownerId as string, i * 3);
   }
   for (let i = 0; i < 8; i++) {
-    attach('LEAD', `l-${i + 1}`, leads[i].ownerId, i * 2 + 1);
-    if (i % 3 === 0) attach('LEAD', `l-${i + 1}`, leads[i].ownerId, i * 2);
+    attach(RelatedEntityType.LEAD, `l-${i + 1}`, leads[i].ownerId as string, i * 2 + 1);
+    if (i % 3 === 0) attach(RelatedEntityType.LEAD, `l-${i + 1}`, leads[i].ownerId as string, i * 2);
   }
   for (let i = 0; i < 8; i++) {
-    attach('DEAL', `d-${i + 1}`, deals[i].ownerId, i * 4 + 2);
+    attach(RelatedEntityType.DEAL, `d-${i + 1}`, deals[i].ownerId as string, i * 4 + 2);
   }
-  activities.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
 
-  const tasks: TaskRecord[] = [];
+  const tasks: Prisma.TaskCreateManyInput[] = [];
   for (let i = 0; i < taskTitles.length; i++) {
     const done = i >= 5;
     let relatedType: RelatedEntityType | null = null;
     let relatedId: string | null = null;
     if (i < 4) {
-      relatedType = 'CUSTOMER';
+      relatedType = RelatedEntityType.CUSTOMER;
       relatedId = `c-${i + 1}`;
     } else if (i < 7) {
-      relatedType = 'LEAD';
+      relatedType = RelatedEntityType.LEAD;
       relatedId = `l-${i - 3}`;
     }
     const owner = i % 2 === 0 ? 'u-comm-1' : 'u-comm-2';
@@ -324,7 +223,7 @@ export async function buildSeed(): Promise<SeedData> {
       id: `t-${i + 1}`,
       title: taskTitles[i],
       description: '',
-      dueDate: iso(taskDueOffsets[i], 0).slice(0, 10),
+      dueDate: iso(taskDueOffsets[i], 0),
       priority: (['HIGH', 'MEDIUM', 'LOW'] as TaskPriority[])[i % 3],
       status: done ? 'DONE' : 'OPEN',
       relatedType,
@@ -336,14 +235,16 @@ export async function buildSeed(): Promise<SeedData> {
     });
   }
 
-  const notes: NoteRecord[] = [];
+  const notes: Prisma.NoteCreateManyInput[] = [];
   for (let i = 0; i < noteContents.length; i++) {
     const isCustomer = i % 2 === 0;
-    const relatedType: RelatedEntityType = isCustomer ? 'CUSTOMER' : 'LEAD';
+    const relatedType: RelatedEntityType = isCustomer
+      ? RelatedEntityType.CUSTOMER
+      : RelatedEntityType.LEAD;
     const relatedId = isCustomer ? `c-${(i % 18) + 1}` : `l-${(i % 22) + 1}`;
     const authorId = isCustomer
-      ? customers[i % 18].ownerId
-      : leads[i % 22].ownerId;
+      ? (customers[i % 18].ownerId as string)
+      : (leads[i % 22].ownerId as string);
     notes.push({
       id: `n-${i + 1}`,
       content: noteContents[i],
@@ -355,7 +256,35 @@ export async function buildSeed(): Promise<SeedData> {
     });
   }
 
-  return { users, customers, leads, deals, activities, tasks, notes };
+  await prisma.$transaction([
+    prisma.note.deleteMany(),
+    prisma.activity.deleteMany(),
+    prisma.task.deleteMany(),
+    prisma.deal.deleteMany(),
+    prisma.lead.deleteMany(),
+    prisma.customer.deleteMany(),
+    prisma.user.deleteMany(),
+  ]);
+
+  await prisma.user.createMany({ data: users });
+  await prisma.customer.createMany({ data: customers });
+  await prisma.lead.createMany({ data: leads });
+  await prisma.deal.createMany({ data: deals });
+  await prisma.activity.createMany({ data: activities });
+  await prisma.task.createMany({ data: tasks });
+  await prisma.note.createMany({ data: notes });
+
+  console.log(
+    `Seed terminé : ${users.length} users, ${customers.length} clients, ${leads.length} prospects, ${deals.length} affaires, ${activities.length} activités, ${tasks.length} tâches, ${notes.length} notes.`,
+  );
+  console.log(`Date du seed : ${now().toISOString()}`);
 }
 
-export { now };
+main()
+  .catch((e) => {
+    console.error(e);
+    process.exit(1);
+  })
+  .finally(async () => {
+    await prisma.$disconnect();
+  });
